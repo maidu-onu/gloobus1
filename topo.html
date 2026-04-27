@@ -1,0 +1,1223 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>D3 TopoJSON Debug</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: sans-serif;
+      }
+      svg {
+        width: 100vw;
+        height: 100vh;
+        display: block;
+        background: #ddd;
+        cursor: grab;
+      }
+      svg:active {
+        cursor: grabbing;
+      }
+      svg.drawing-mode {
+        cursor: crosshair;
+      }
+      #status {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        background: white;
+        padding: 8px 10px;
+        border: 1px solid #999;
+        font-size: 14px;
+        z-index: 10;
+      }
+      #export {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        background: white;
+        padding: 8px 10px;
+        border: 1px solid #999;
+        font: 14px sans-serif;
+        cursor: pointer;
+        z-index: 10;
+      }
+      #export:hover {
+        background: #f0f0f0;
+      }
+      #draw,
+      #clearDrawings,
+      #nuke {
+        position: fixed;
+        right: 10px;
+        background: white;
+        padding: 8px 10px;
+        border: 1px solid #999;
+        font: 14px sans-serif;
+        cursor: pointer;
+        z-index: 10;
+      }
+      #draw {
+        top: 48px;
+      }
+      #clearDrawings {
+        top: 86px;
+      }
+      #nuke {
+        top: 124px;
+      }
+      #draw:hover,
+      #clearDrawings:hover,
+      #nuke:hover,
+      #draw.active {
+        background: #f0f0f0;
+      }
+      .layer {
+        fill: none;
+        stroke: none;
+        stroke-width: 0.4;
+      }
+      .layer--land {
+        fill: #b8b8b8;
+      }
+      .layer--lakes {
+        fill: #fff;
+      }
+      .layer--borders {
+        stroke: #fff;
+      }
+      .drawing {
+        fill: none;
+        stroke: #e31a1c;
+        stroke-width: 2;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .nuke {
+        fill: none;
+        stroke: #ff7f00;
+        stroke-width: 1.4;
+        stroke-linecap: round;
+        opacity: 0.9;
+      }
+      .explosion {
+        fill: none;
+        stroke: #ff3b1f;
+        stroke-width: 2;
+        opacity: 0.8;
+        pointer-events: none;
+      }
+      .graticule {
+        fill: none;
+        stroke: #9aa3aa;
+        stroke-width: 0.35;
+        opacity: 0.45;
+        pointer-events: none;
+      }
+      .night {
+        fill: #03101f;
+        opacity: 0.28;
+        pointer-events: none;
+      }
+      .iss-track {
+        fill: none;
+        stroke: #00c2ff;
+        stroke-width: 1.6;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        opacity: 0.9;
+        pointer-events: none;
+      }
+      .interacting .iss-track {
+        display: none;
+      }
+      .iss-footprint {
+        fill: rgba(0, 194, 255, 0.08);
+        stroke: #00c2ff;
+        stroke-width: 1;
+        stroke-dasharray: 4 3;
+        opacity: 0.75;
+        pointer-events: none;
+      }
+      .iss-marker {
+        fill: #fff;
+        stroke: #00c2ff;
+        stroke-width: 2;
+        pointer-events: none;
+      }
+      .iss-label {
+        fill: #00c2ff;
+        font: 11px sans-serif;
+        font-weight: 700;
+        paint-order: stroke;
+        stroke: #fff;
+        stroke-width: 3;
+        pointer-events: none;
+      }
+      .globe {
+        fill: #f8fbff;
+        stroke: #777;
+        stroke-width: 0.8;
+      }
+      .scale-bar {
+        pointer-events: none;
+      }
+      .scale-bar line {
+        stroke: #222;
+        stroke-width: 2;
+        shape-rendering: crispEdges;
+      }
+      .scale-bar text {
+        fill: #222;
+        font: 11px sans-serif;
+        paint-order: stroke;
+        stroke: #fff;
+        stroke-width: 3;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="status">Loading...</div>
+    <button id="export" type="button">Export SVG</button>
+    <button id="draw" type="button">Draw</button>
+    <button id="clearDrawings" type="button">Clear</button>
+    <button id="nuke" type="button">Nuke</button>
+    <svg id="map"></svg>
+
+    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <script src="https://cdn.jsdelivr.net/npm/topojson-client@3"></script>
+    <script src="https://cdn.jsdelivr.net/npm/satellite.js@5/dist/satellite.min.js"></script>
+
+    <script>
+      const status = document.getElementById("status");
+      const exportButton = document.getElementById("export");
+      const drawButton = document.getElementById("draw");
+      const clearDrawingsButton = document.getElementById("clearDrawings");
+      const nukeButton = document.getElementById("nuke");
+
+      const width = window.innerWidth;
+      const height = window.innerHeight;
+
+      const svg = d3.select("#map").attr("viewBox", [0, 0, width, height]);
+
+      function exportSvg() {
+        const sourceSvg = document.getElementById("map").cloneNode(true);
+        sourceSvg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+        sourceSvg.setAttribute("width", width);
+        sourceSvg.setAttribute("height", height);
+
+        const style = document.createElementNS(
+          "http://www.w3.org/2000/svg",
+          "style",
+        );
+        style.textContent = `
+        .layer { fill: none; stroke: none; stroke-width: 0.4; }
+        .layer--land { fill: #b8b8b8; }
+        .layer--lakes { fill: #fff; }
+        .layer--borders { stroke: #fff; }
+        .drawing { fill: none; stroke: #e31a1c; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+        .nuke { fill: none; stroke: #ff7f00; stroke-width: 1.4; stroke-linecap: round; opacity: 0.9; }
+        .explosion { fill: none; stroke: #ff3b1f; stroke-width: 2; opacity: 0.8; pointer-events: none; }
+        .graticule { fill: none; stroke: #9aa3aa; stroke-width: 0.35; opacity: 0.45; pointer-events: none; }
+        .night { fill: #03101f; opacity: 0.32; mix-blend-mode: multiply; pointer-events: none; }
+        .iss-track { fill: none; stroke: #00c2ff; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; opacity: 0.9; pointer-events: none; }
+        .interacting .iss-track { display: none; }
+        .iss-footprint { fill: rgba(0, 194, 255, 0.08); stroke: #00c2ff; stroke-width: 1; stroke-dasharray: 4 3; opacity: 0.75; pointer-events: none; }
+        .iss-marker { fill: #fff; stroke: #00c2ff; stroke-width: 2; pointer-events: none; }
+        .iss-label { fill: #00c2ff; font: 11px sans-serif; font-weight: 700; paint-order: stroke; stroke: #fff; stroke-width: 3; pointer-events: none; }
+        .globe { fill: #f8fbff; stroke: #777; stroke-width: 0.8; }
+        .scale-bar { pointer-events: none; }
+        .scale-bar line { stroke: #222; stroke-width: 2; shape-rendering: crispEdges; }
+        .scale-bar text { fill: #222; font: 11px sans-serif; paint-order: stroke; stroke: #fff; stroke-width: 3; }
+      `;
+        sourceSvg.insertBefore(style, sourceSvg.firstChild);
+
+        const source = new XMLSerializer().serializeToString(sourceSvg);
+        const blob = new Blob([source], {
+          type: "image/svg+xml;charset=utf-8",
+        });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+
+        link.href = url;
+        link.download = "globe-current-view.svg";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+      }
+
+      exportButton.addEventListener("click", exportSvg);
+
+      const g = svg.append("g");
+      const scaleBar = svg.append("g").attr("class", "scale-bar");
+
+      const projection = d3.geoOrthographic().clipAngle(90).precision(0.3);
+      const path = d3.geoPath(projection);
+      const sphere = { type: "Sphere" };
+      const graticule = d3.geoGraticule10();
+      const earthRadiusKm = 6371;
+      const ISS_ALTITUDE_KM = 410;
+      const ISS_TLE_URLS = [
+        "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE",
+        "https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=TLE",
+        "https://celestrak.org/NORAD/elements/stations.txt",
+        "https://www.celestrak.com/NORAD/elements/stations.txt",
+      ];
+      const ISS_TLE_TIMEOUT_MS = 4000;
+      const ISS_POSITION_TIMEOUT_MS = 2500;
+      const ISS_POSITION_REFRESH_MS = 1000;
+      const ISS_TRACK_REFRESH_MS = 60000;
+      const ISS_TRANSITION_MS = 950;
+      const NIGHT_REFRESH_MS = 10000;
+      const NIGHT_TRANSITION_MS = 10000;
+      const ISS_POSITION_URLS = [
+        "https://api.wheretheiss.at/v1/satellites/25544",
+        "http://api.open-notify.org/iss-now.json",
+      ];
+      const FALLBACK_ISS_TLE = [
+        "ISS (ZARYA)",
+        "1 25544U 98067A   26088.13267411  .00012260  00000+0  23326-3 0  9998",
+        "2 25544  51.6344 336.2407 0006215 245.2164 114.8178 15.48624340559341",
+      ].join("\n");
+
+      g.append("path").attr("class", "globe").datum(sphere);
+      g.append("path").attr("class", "graticule").datum(graticule);
+      g.append("path").attr("class", "night");
+
+      let drawMode = false;
+      let activeStroke = null;
+      let nukeRunId = 0;
+      const drawings = [];
+      const nukes = [];
+      const explosions = [];
+      const russianCities = [
+        { name: "Moscow", coordinates: [37.6173, 55.7558] },
+        { name: "Saint Petersburg", coordinates: [30.3351, 59.9343] },
+        { name: "Novosibirsk", coordinates: [82.9204, 55.0302] },
+        { name: "Yekaterinburg", coordinates: [60.6122, 56.8431] },
+        { name: "Kazan", coordinates: [49.1064, 55.7961] },
+        { name: "Samara", coordinates: [50.1002, 53.1959] },
+        { name: "Rostov-on-Don", coordinates: [39.7015, 47.2357] },
+        { name: "Vladivostok", coordinates: [131.8855, 43.1155] },
+      ];
+      const usCities = [
+        { name: "Washington, DC", coordinates: [-77.0369, 38.9072] },
+        { name: "New York", coordinates: [-74.006, 40.7128] },
+        { name: "Los Angeles", coordinates: [-118.2437, 34.0522] },
+        { name: "Chicago", coordinates: [-87.6298, 41.8781] },
+        { name: "Houston", coordinates: [-95.3698, 29.7604] },
+        { name: "Seattle", coordinates: [-122.3321, 47.6062] },
+        { name: "Miami", coordinates: [-80.1918, 25.7617] },
+        { name: "Denver", coordinates: [-104.9903, 39.7392] },
+      ];
+
+      drawButton.addEventListener("click", () => {
+        drawMode = !drawMode;
+        drawButton.classList.toggle("active", drawMode);
+        svg.classed("drawing-mode", drawMode);
+      });
+
+      d3.json("world-50m_berylia.json")
+        .then((topoData) => {
+          console.log("TopoJSON loaded:", topoData);
+          console.log("Objects:", Object.keys(topoData.objects));
+
+          const objectNames = Object.keys(topoData.objects);
+
+          if (objectNames.length === 0) {
+            status.textContent = "Loaded JSON, but no TopoJSON objects found.";
+            return;
+          }
+
+          const layers = objectNames.map((name) => {
+            const geojson = topojson.feature(topoData, topoData.objects[name]);
+            const features = (geojson.features || [geojson]).map((feature) => ({
+              ...feature,
+              layerName: name,
+            }));
+
+            return { name, geojson, features };
+          });
+          const allFeatures = {
+            type: "FeatureCollection",
+            features: layers.flatMap((layer) => layer.features),
+          };
+
+          console.log("Drawing objects:", objectNames);
+          console.log("GeoJSON layers:", layers);
+
+          const baseScale = Math.min(width, height) * 0.47;
+          const center = d3.geoCentroid(allFeatures);
+          projection
+            .scale(baseScale)
+            .translate([width / 2, height / 2])
+            .rotate([-center[0], -center[1]]);
+
+          g.select(".globe").attr("d", path);
+          g.select(".graticule").attr("d", path);
+
+          const layerGroups = g
+            .selectAll("g")
+            .data(layers)
+            .join("g")
+            .attr("class", (layer) => "object object--" + layer.name);
+
+          layerGroups
+            .selectAll("path")
+            .data((layer) => layer.features)
+            .join("path")
+            .attr("class", (feature) => "layer layer--" + feature.layerName)
+            .attr("d", path);
+
+          function redrawBase() {
+            g.select(".globe").attr("d", path);
+            g.select(".graticule").attr("d", path);
+            layerGroups.selectAll("path").attr("d", path);
+            updateScaleBar();
+            redrawNight();
+            redrawDrawings();
+            redrawNukes();
+          }
+
+          function updateScaleBar() {
+            const kilometersPerPixel = earthRadiusKm / projection.scale();
+            const rows = [
+              { label: "100 km", kilometers: 100, y: 0 },
+              { label: "10 km", kilometers: 10, y: 18 },
+            ];
+            const marginRight = 24;
+            const marginBottom = 24;
+            const labelWidth = 52;
+            const maxLineWidth = Math.max(
+              ...rows.map((row) => row.kilometers / kilometersPerPixel),
+            );
+            const originX = width - marginRight - labelWidth - maxLineWidth;
+            const originY = height - marginBottom - 18;
+
+            scaleBar.attr("transform", `translate(${originX},${originY})`);
+
+            const row = scaleBar
+              .selectAll("g")
+              .data(rows)
+              .join("g")
+              .attr("transform", (row) => `translate(0,${row.y})`);
+
+            row
+              .selectAll("line.scale-line")
+              .data((row) => [row])
+              .join("line")
+              .attr("class", "scale-line")
+              .attr("x1", 0)
+              .attr("x2", (row) => row.kilometers / kilometersPerPixel)
+              .attr("y1", 0)
+              .attr("y2", 0);
+
+            row
+              .selectAll("line.scale-tick")
+              .data((row) => [
+                { x: 0, id: "start" },
+                { x: row.kilometers / kilometersPerPixel, id: "end" },
+              ])
+              .join("line")
+              .attr("class", "scale-tick")
+              .attr("x1", (tick) => tick.x)
+              .attr("x2", (tick) => tick.x)
+              .attr("y1", -4)
+              .attr("y2", 4);
+
+            row
+              .selectAll("text")
+              .data((row) => [row])
+              .join("text")
+              .attr("x", (row) => row.kilometers / kilometersPerPixel + 6)
+              .attr("y", 4)
+              .text((row) => row.label);
+
+            scaleBar.raise();
+          }
+
+          function redrawNight(smooth = false) {
+            const nightDate = smooth
+              ? new Date(Date.now() + NIGHT_TRANSITION_MS)
+              : new Date();
+            const night = g
+              .select(".night")
+              .datum(getNightHemisphere(nightDate))
+              .raise();
+
+            if (smooth && !svg.classed("interacting")) {
+              night
+                .transition()
+                .duration(NIGHT_TRANSITION_MS)
+                .ease(d3.easeLinear)
+                .attr("d", path);
+              return;
+            }
+
+            night.interrupt().attr("d", path);
+          }
+
+          function redrawDrawings() {
+            g.selectAll(".drawing")
+              .data(drawings)
+              .join("path")
+              .attr("class", "drawing")
+              .attr("d", (coordinates) =>
+                path({
+                  type: "LineString",
+                  coordinates,
+                }),
+              )
+              .raise();
+          }
+
+          function redrawNukes() {
+            g.selectAll(".nuke")
+              .data(nukes)
+              .join("path")
+              .attr("class", "nuke")
+              .attr("d", (nuke) =>
+                path({
+                  type: "LineString",
+                  coordinates: nuke.coordinates,
+                }),
+              )
+              .style("opacity", (nuke) => nuke.opacity)
+              .raise();
+            g.selectAll(".explosion")
+              .data(explosions)
+              .join("circle")
+              .attr("class", "explosion")
+              .attr("cx", (explosion) => projectPoint(explosion.coordinates)[0])
+              .attr("cy", (explosion) => projectPoint(explosion.coordinates)[1])
+              .attr("r", (explosion) => explosion.radius)
+              .style("display", (explosion) =>
+                isVisible(explosion.coordinates) ? null : "none",
+              )
+              .style("opacity", (explosion) => explosion.opacity)
+              .raise();
+          }
+
+          let issOverlay = null;
+
+          function redrawIss(includeTrack = true) {
+            if (issOverlay) issOverlay.render(includeTrack);
+          }
+
+          function redraw(includeIssTrack = false) {
+            redrawBase();
+            redrawIss(includeIssTrack);
+          }
+
+          function tickNight() {
+            redrawNight(true);
+          }
+
+          function addDrawingPoint(event) {
+            const point = projection.invert([event.x, event.y]);
+            if (
+              !point ||
+              !Number.isFinite(point[0]) ||
+              !Number.isFinite(point[1])
+            )
+              return;
+
+            activeStroke.push(point);
+            redraw();
+          }
+
+          function getSubsolarPoint(date = new Date()) {
+            const dayMs = 24 * 60 * 60 * 1000;
+            const yearStart = Date.UTC(date.getUTCFullYear(), 0, 0);
+            const dayOfYear = (date.getTime() - yearStart) / dayMs;
+            const declination =
+              -23.44 * Math.cos(((2 * Math.PI) / 365) * (dayOfYear + 10));
+            const utcHours =
+              date.getUTCHours() +
+              date.getUTCMinutes() / 60 +
+              date.getUTCSeconds() / 3600;
+            const longitude = 180 - utcHours * 15;
+
+            return [longitude, declination];
+          }
+
+          function getNightHemisphere(date = new Date()) {
+            const subsolar = getSubsolarPoint(date);
+            const antiSolar = [
+              subsolar[0] > 0 ? subsolar[0] - 180 : subsolar[0] + 180,
+              -subsolar[1],
+            ];
+
+            return d3.geoCircle().center(antiSolar).radius(90).precision(1)();
+          }
+
+          function isVisible(coordinates) {
+            const centerPoint = projection.invert([width / 2, height / 2]);
+            return (
+              centerPoint &&
+              d3.geoDistance(coordinates, centerPoint) <= Math.PI / 2
+            );
+          }
+
+          function projectPoint(coordinates) {
+            return projection(coordinates) || [-9999, -9999];
+          }
+
+          class IssOverlay {
+            constructor({
+              group,
+              svg,
+              projection,
+              width,
+              height,
+              status,
+              statusPrefix,
+            }) {
+              this.group = group;
+              this.svg = svg;
+              this.projection = projection;
+              this.width = width;
+              this.height = height;
+              this.status = status;
+              this.statusPrefix = statusPrefix;
+              this.altitudeScale =
+                (earthRadiusKm + ISS_ALTITUDE_KM) / earthRadiusKm;
+              this.horizonRadiusDegrees =
+                (Math.acos(earthRadiusKm / (earthRadiusKm + ISS_ALTITUDE_KM)) *
+                  180) /
+                Math.PI;
+              this.satrec = null;
+              this.position = null;
+              this.track = [];
+              this.source = "";
+            }
+
+            async load() {
+              try {
+                this.status.textContent = "Loading ISS overlay...";
+                await this.loadCurrentPosition();
+
+                if (!window.satellite) {
+                  throw new Error("satellite.js did not load");
+                }
+
+                const tleResult = await this.fetchTle();
+                const tle = this.parseTle(tleResult.text);
+
+                if (!tle) throw new Error("ISS TLE was not found");
+
+                this.satrec = satellite.twoline2satrec(tle.line1, tle.line2);
+                this.source = tleResult.source;
+
+                if (!this.refreshTrack(Date.now(), true)) {
+                  throw new Error("ISS positions could not be propagated");
+                }
+
+                this.status.textContent =
+                  this.statusPrefix() + " | ISS loaded from " + this.source;
+              } catch (error) {
+                console.error(error);
+                if (this.position) {
+                  this.status.textContent =
+                    this.statusPrefix() +
+                    " | ISS position loaded, orbit track failed: " +
+                    error.message;
+                } else {
+                  this.status.textContent =
+                    "ISS overlay failed: " + error.message;
+                }
+              }
+            }
+
+            async loadCurrentPosition() {
+              try {
+                const result = await this.fetchCurrentPosition();
+                this.position = result.position;
+                this.render(false);
+                this.status.textContent =
+                  this.statusPrefix() +
+                  " | ISS position loaded from " +
+                  result.source;
+                return true;
+              } catch (error) {
+                console.warn("Live ISS position failed:", error);
+                return false;
+              }
+            }
+
+            refreshPosition(nowMs = Date.now()) {
+              if (!this.satrec || !window.satellite) return false;
+
+              const position = this.positionAt(new Date(nowMs));
+              if (!position) return false;
+
+              this.position = position;
+              this.render(false, true);
+              return true;
+            }
+
+            refreshTrack(nowMs = Date.now(), includeTrack = true) {
+              if (!this.satrec || !window.satellite) return false;
+
+              const samples = this.sampleTrack(nowMs);
+              if (samples.length === 0) return false;
+
+              this.position = samples[0];
+              this.track = this.splitAntimeridian(
+                samples.map((sample) => sample.coordinates),
+              );
+              this.render(includeTrack);
+              return true;
+            }
+
+            render(includeTrack = true, smoothPosition = false) {
+              if (includeTrack && !this.svg.classed("interacting")) {
+                const visibleTrack = this.track.flatMap((segment) =>
+                  this.visibleSegments(segment),
+                );
+
+                this.group
+                  .selectAll(".iss-track")
+                  .data(visibleTrack)
+                  .join("path")
+                  .attr("class", "iss-track")
+                  .attr("d", (coordinates) => this.pathFor(coordinates))
+                  .raise();
+              }
+
+              const markerData =
+                this.position && this.isVisible(this.position.coordinates)
+                  ? [this.position]
+                  : [];
+              const footprintData = this.position ? [this.position] : [];
+
+              const footprint = this.group
+                .selectAll(".iss-footprint")
+                .data(footprintData)
+                .join("path")
+                .attr("class", "iss-footprint")
+                .raise();
+
+              const footprintTarget =
+                smoothPosition && !this.svg.classed("interacting")
+                  ? footprint
+                      .transition()
+                      .duration(ISS_TRANSITION_MS)
+                      .ease(d3.easeLinear)
+                  : footprint.interrupt();
+
+              footprintTarget.attr("d", (position) =>
+                path(
+                  d3
+                    .geoCircle()
+                    .center(position.coordinates)
+                    .radius(this.horizonRadiusDegrees)
+                    .precision(2)(),
+                ),
+              );
+
+              const marker = this.group
+                .selectAll(".iss-marker")
+                .data(markerData)
+                .join("circle")
+                .attr("class", "iss-marker")
+                .attr("r", 4)
+                .raise();
+
+              const markerTarget =
+                smoothPosition && !this.svg.classed("interacting")
+                  ? marker
+                      .transition()
+                      .duration(ISS_TRANSITION_MS)
+                      .ease(d3.easeLinear)
+                  : marker.interrupt();
+
+              markerTarget
+                .attr("cx", (position) => this.project(position.coordinates)[0])
+                .attr("cy", (position) => this.project(position.coordinates)[1]);
+
+              const label = this.group
+                .selectAll(".iss-label")
+                .data(markerData)
+                .join("text")
+                .attr("class", "iss-label")
+                .text("ISS")
+                .raise();
+
+              const labelTarget =
+                smoothPosition && !this.svg.classed("interacting")
+                  ? label
+                      .transition()
+                      .duration(ISS_TRANSITION_MS)
+                      .ease(d3.easeLinear)
+                  : label.interrupt();
+
+              labelTarget
+                .attr("x", (position) => this.project(position.coordinates)[0] + 7)
+                .attr("y", (position) => this.project(position.coordinates)[1] - 7);
+            }
+
+            async fetchTle() {
+              const errors = [];
+
+              for (const url of ISS_TLE_URLS) {
+                try {
+                  return {
+                    source: url,
+                    text: await this.fetchText(url),
+                  };
+                } catch (error) {
+                  errors.push(`${url}: ${error.message}`);
+                }
+              }
+
+              console.warn("All ISS TLE sources failed:", errors);
+              return {
+                source: "bundled fallback TLE",
+                text: FALLBACK_ISS_TLE,
+              };
+            }
+
+            async fetchCurrentPosition() {
+              const errors = [];
+
+              for (const url of ISS_POSITION_URLS) {
+                try {
+                  const data = await this.fetchJsonWithTimeout(
+                    url,
+                    "ISS position fetch",
+                    ISS_POSITION_TIMEOUT_MS,
+                  );
+                  const position = this.parseCurrentPosition(data);
+
+                  if (!position) {
+                    throw new Error("ISS position response was not recognized");
+                  }
+
+                  return {
+                    source: url,
+                    position,
+                  };
+                } catch (error) {
+                  errors.push(`${url}: ${error.message}`);
+                }
+              }
+
+              throw new Error(errors.join("; "));
+            }
+
+            parseCurrentPosition(data) {
+              if (
+                Number.isFinite(data.longitude) &&
+                Number.isFinite(data.latitude)
+              ) {
+                return {
+                  timestamp: data.timestamp || Math.round(Date.now() / 1000),
+                  coordinates: [data.longitude, data.latitude],
+                };
+              }
+
+              if (data.iss_position) {
+                const longitude = Number(data.iss_position.longitude);
+                const latitude = Number(data.iss_position.latitude);
+
+                if (Number.isFinite(longitude) && Number.isFinite(latitude)) {
+                  return {
+                    timestamp: data.timestamp || Math.round(Date.now() / 1000),
+                    coordinates: [longitude, latitude],
+                  };
+                }
+              }
+
+              return null;
+            }
+
+            async fetchText(url) {
+              try {
+                return await this.fetchTextWithTimeout(url);
+              } catch (directError) {
+                const proxyUrl =
+                  "https://api.allorigins.win/raw?url=" +
+                  encodeURIComponent(url);
+                return await this.fetchTextWithTimeout(
+                  proxyUrl,
+                  "direct TLE fetch failed, proxy",
+                );
+              }
+            }
+
+            async fetchJsonWithTimeout(url, label, timeoutMs) {
+              const text = await this.fetchWithTimeout(url, label, timeoutMs);
+              return JSON.parse(text);
+            }
+
+            async fetchTextWithTimeout(url, label = "TLE fetch") {
+              return await this.fetchWithTimeout(
+                url,
+                label,
+                ISS_TLE_TIMEOUT_MS,
+              );
+            }
+
+            async fetchWithTimeout(url, label, timeoutMs) {
+              const controller = new AbortController();
+              const timeout = setTimeout(
+                () => controller.abort(),
+                timeoutMs,
+              );
+
+              try {
+                const response = await fetch(url, {
+                  signal: controller.signal,
+                });
+
+                if (!response.ok) {
+                  throw new Error(label + " returned HTTP " + response.status);
+                }
+
+                return await response.text();
+              } catch (error) {
+                if (error.name === "AbortError") {
+                  throw new Error(label + " timed out");
+                }
+
+                throw error;
+              } finally {
+                clearTimeout(timeout);
+              }
+            }
+
+            parseTle(text) {
+              const lines = text.trim().split(/\r?\n/).filter(Boolean);
+              const line1Index = lines.findIndex((line) =>
+                line.startsWith("1 25544"),
+              );
+
+              if (line1Index === -1 || !lines[line1Index + 1]) return null;
+
+              return {
+                line1: lines[line1Index],
+                line2: lines[line1Index + 1],
+              };
+            }
+
+            sampleTrack(nowMs) {
+              return d3
+                .range(0, 5400 + 1, 90)
+                .map((offsetSeconds) =>
+                  this.positionAt(new Date(nowMs + offsetSeconds * 1000)),
+                )
+                .filter(Boolean);
+            }
+
+            positionAt(date) {
+              const positionAndVelocity = satellite.propagate(
+                this.satrec,
+                date,
+              );
+
+              if (!positionAndVelocity.position) return null;
+
+              const gmst = satellite.gstime(date);
+              const geodetic = satellite.eciToGeodetic(
+                positionAndVelocity.position,
+                gmst,
+              );
+
+              return {
+                timestamp: Math.round(date.getTime() / 1000),
+                coordinates: [
+                  satellite.degreesLong(geodetic.longitude),
+                  satellite.degreesLat(geodetic.latitude),
+                ],
+              };
+            }
+
+            splitAntimeridian(coordinates) {
+              const segments = [];
+              let segment = [];
+
+              coordinates.forEach((coordinates) => {
+                const previous = segment[segment.length - 1];
+
+                if (previous && Math.abs(coordinates[0] - previous[0]) > 180) {
+                  if (segment.length >= 2) segments.push(segment);
+                  segment = [];
+                }
+
+                segment.push(coordinates);
+              });
+
+              if (segment.length >= 2) segments.push(segment);
+              return segments;
+            }
+
+            visibleSegments(coordinates) {
+              const segments = [];
+              let segment = [];
+
+              coordinates.forEach((coordinates) => {
+                if (this.isVisible(coordinates)) {
+                  segment.push(coordinates);
+                  return;
+                }
+
+                if (segment.length >= 2) segments.push(segment);
+                segment = [];
+              });
+
+              if (segment.length >= 2) segments.push(segment);
+              return segments;
+            }
+
+            isVisible(coordinates) {
+              const centerPoint = this.projection.invert([
+                this.width / 2,
+                this.height / 2,
+              ]);
+              if (!centerPoint) return false;
+
+              const distance = d3.geoDistance(coordinates, centerPoint);
+              return (
+                distance <= Math.PI / 2 ||
+                Math.sin(distance) * this.altitudeScale >= 1
+              );
+            }
+
+            project(coordinates) {
+              const point = this.projection(coordinates);
+              if (!point) return [-9999, -9999];
+
+              return [
+                this.width / 2 + (point[0] - this.width / 2) * this.altitudeScale,
+                this.height / 2 +
+                  (point[1] - this.height / 2) * this.altitudeScale,
+              ];
+            }
+
+            pathFor(coordinates) {
+              return coordinates
+                .map((coordinates, index) => {
+                  const point = this.project(coordinates);
+                  return `${index === 0 ? "M" : "L"}${point[0]},${point[1]}`;
+                })
+                .join("");
+            }
+          }
+
+          function makeNuke(from, to, delay) {
+            const interpolate = d3.geoInterpolate(
+              from.coordinates,
+              to.coordinates,
+            );
+            const steps = 80;
+
+            return {
+              from,
+              to,
+              delay,
+              duration: 2200,
+              done: false,
+              opacity: 0.9,
+              impactTime: null,
+              coordinates: d3
+                .range(steps + 1)
+                .map((index) => interpolate(index / steps)),
+            };
+          }
+
+          function startNukeSimulation() {
+            const now = performance.now();
+            const runId = nukeRunId + 1;
+            nukeRunId = runId;
+            nukes.length = 0;
+            explosions.length = 0;
+
+            russianCities.forEach((city, index) => {
+              const target = usCities[(index * 3 + 1) % usCities.length];
+              nukes.push(makeNuke(city, target, index * 140));
+            });
+            usCities.forEach((city, index) => {
+              const target =
+                russianCities[(index * 5 + 2) % russianCities.length];
+              nukes.push(makeNuke(city, target, index * 140 + 70));
+            });
+
+            function animate(time) {
+              if (runId !== nukeRunId) return;
+
+              let running = false;
+
+              nukes.forEach((nuke) => {
+                const elapsed = time - now - nuke.delay;
+
+                if (elapsed < 0) {
+                  nuke.coordinates = [];
+                  running = true;
+                  return;
+                }
+
+                const progress = Math.min(1, elapsed / nuke.duration);
+                const interpolate = d3.geoInterpolate(
+                  nuke.from.coordinates,
+                  nuke.to.coordinates,
+                );
+                const steps = Math.max(2, Math.round(80 * progress));
+                nuke.coordinates = d3
+                  .range(steps + 1)
+                  .map((index) => interpolate((index / steps) * progress));
+
+                if (progress < 1) {
+                  running = true;
+                } else if (!nuke.done) {
+                  nuke.done = true;
+                  nuke.impactTime = time;
+                  explosions.push({
+                    coordinates: nuke.to.coordinates,
+                    start: time,
+                    radius: 0,
+                    opacity: 0.8,
+                  });
+                  running = true;
+                }
+
+                if (nuke.done && nuke.impactTime !== null) {
+                  const fadeProgress = Math.min(
+                    1,
+                    (time - nuke.impactTime) / 1200,
+                  );
+                  nuke.opacity = 0.9 * (1 - fadeProgress);
+                  if (fadeProgress < 1) running = true;
+                }
+              });
+
+              explosions.forEach((explosion) => {
+                const progress = Math.min(1, (time - explosion.start) / 900);
+                explosion.radius = 3 + progress * 22;
+                explosion.opacity = 0.8 * (1 - progress);
+                if (progress < 1) running = true;
+              });
+
+              for (let index = explosions.length - 1; index >= 0; index -= 1) {
+                if (explosions[index].opacity <= 0) explosions.splice(index, 1);
+              }
+              for (let index = nukes.length - 1; index >= 0; index -= 1) {
+                if (nukes[index].done && nukes[index].opacity <= 0)
+                  nukes.splice(index, 1);
+              }
+
+              redrawNukes();
+              if (running) requestAnimationFrame(animate);
+            }
+
+            requestAnimationFrame(animate);
+          }
+
+          nukeButton.addEventListener("click", startNukeSimulation);
+
+          let dragPrevious;
+
+          svg.call(
+            d3
+              .drag()
+              .on("start", (event) => {
+                if (drawMode) {
+                  activeStroke = [];
+                  drawings.push(activeStroke);
+                  addDrawingPoint(event);
+                  return;
+                }
+
+                svg.classed("interacting", true);
+                dragPrevious = [event.x, event.y];
+              })
+              .on("drag", (event) => {
+                if (drawMode) {
+                  if (activeStroke) addDrawingPoint(event);
+                  return;
+                }
+
+                if (!dragPrevious) return;
+
+                const dx = event.x - dragPrevious[0];
+                const dy = event.y - dragPrevious[1];
+                const degreesPerPixel = 180 / (Math.PI * projection.scale());
+                const rotate = projection.rotate();
+
+                projection.rotate([
+                  rotate[0] + dx * degreesPerPixel,
+                  Math.max(-90, Math.min(90, rotate[1] - dy * degreesPerPixel)),
+                  rotate[2],
+                ]);
+
+                dragPrevious = [event.x, event.y];
+                redraw();
+              })
+              .on("end", () => {
+                if (activeStroke && activeStroke.length < 2) {
+                  drawings.pop();
+                  redraw();
+                }
+
+                activeStroke = null;
+                dragPrevious = null;
+                svg.classed("interacting", false);
+                redraw(true);
+              }),
+          );
+
+          svg.call(
+            d3
+              .zoom()
+              .scaleExtent([0.5, 80])
+              .filter((event) => event.type === "wheel")
+              .on("start", () => {
+                svg.classed("interacting", true);
+              })
+              .on("zoom", (event) => {
+                projection.scale(baseScale * event.transform.k);
+                redraw();
+              })
+              .on("end", () => {
+                svg.classed("interacting", false);
+                redraw(true);
+              }),
+          );
+
+          clearDrawingsButton.addEventListener("click", () => {
+            drawings.length = 0;
+            redraw();
+          });
+
+          issOverlay = new IssOverlay({
+            group: g,
+            svg,
+            projection,
+            width,
+            height,
+            status,
+            statusPrefix: () => "Drawing objects: " + objectNames.join(", "),
+          });
+
+          redraw();
+          setInterval(tickNight, NIGHT_REFRESH_MS);
+          issOverlay.load();
+          setInterval(
+            () => issOverlay.refreshPosition(Date.now()),
+            ISS_POSITION_REFRESH_MS,
+          );
+          setInterval(
+            () => issOverlay.refreshTrack(Date.now(), true),
+            ISS_TRACK_REFRESH_MS,
+          );
+
+          status.textContent = "Drawing objects: " + objectNames.join(", ");
+        })
+        .catch((error) => {
+          console.error(error);
+          status.textContent = "Error loading JSON: " + error.message;
+        });
+    </script>
+  </body>
+</html>
